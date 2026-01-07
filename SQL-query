@@ -1,0 +1,267 @@
+USE dbanalysis;
+
+SELECT * FROM sales_info;
+SELECT * FROM prdss_info;
+SELECT * FROM cust_infoo;
+
+-- TASK 1: Analyse Sales Performance Over Time
+
+SELECT 
+    sls_order_dt,
+    SUM(sls_sales) AS total_sales
+FROM sales_info
+WHERE sls_order_dt IS NOT NULL
+GROUP BY sls_order_dt
+ORDER BY sls_order_dt;
+
+SELECT 
+    DATE_FORMAT(sls_order_dt, '%Y-%M') AS order_month,
+    SUM(sls_sales) AS total_sales,
+    COUNT(DISTINCT sls_cust_id) AS total_customers,
+    SUM(sls_quantity) AS total_quantity
+FROM sales_info
+WHERE sls_order_dt IS NOT NULL
+GROUP BY DATE_FORMAT(sls_order_dt, '%Y-%M')
+ORDER BY order_month;
+
+
+-- TASK 2: Monthly Sales & Running Total Per Year
+
+SELECT 
+    order_date,
+    total_sales,
+    SUM(total_sales) OVER (
+        PARTITION BY YEAR(order_date)
+        ORDER BY order_date
+    ) AS running_total_yearly
+FROM (
+    SELECT 
+        DATE(sls_order_dt) AS order_date,
+        SUM(sls_sales) AS total_sales
+    FROM sales_info
+    WHERE sls_order_dt IS NOT NULL
+    GROUP BY DATE(sls_order_dt)
+) t
+ORDER BY order_date;
+
+
+-- TASK 3: Yearly Product Performance Analysis
+
+-- (Compare with average sales & previous year)
+
+WITH yearly_product_sales AS (
+    SELECT 
+        YEAR(s.sls_order_dt) AS sales_year,
+        p.prd_nm,
+        SUM(s.sls_sales) AS current_sales
+    FROM sales_info s
+    LEFT JOIN prdss_info p
+        ON s.sls_prd_key = p.prd_key
+    WHERE p.prd_nm IS NOT NULL
+    GROUP BY 
+        YEAR(s.sls_order_dt),
+        p.prd_nm
+)
+
+SELECT 
+    sales_year,
+    prd_nm,
+    current_sales,
+
+    AVG(current_sales) OVER (PARTITION BY prd_nm) AS avg_sales,
+    current_sales - AVG(current_sales) OVER (PARTITION BY prd_nm) AS avg_diff,
+
+    CASE 
+        WHEN current_sales > AVG(current_sales) OVER (PARTITION BY prd_nm)
+            THEN 'Above Average'
+        WHEN current_sales < AVG(current_sales) OVER (PARTITION BY prd_nm)
+            THEN 'Below Average'
+        ELSE 'Average'
+    END AS avg_performance,
+
+    LAG(current_sales) OVER (
+        PARTITION BY prd_nm 
+        ORDER BY sales_year
+    ) AS prev_year_sales,
+
+    current_sales - LAG(current_sales) OVER (
+        PARTITION BY prd_nm 
+        ORDER BY sales_year
+    ) AS yoy_diff,
+
+    CASE 
+        WHEN current_sales > LAG(current_sales) OVER (PARTITION BY prd_nm ORDER BY sales_year)
+            THEN 'Increasing'
+        WHEN current_sales < LAG(current_sales) OVER (PARTITION BY prd_nm ORDER BY sales_year)
+            THEN 'Decreasing'
+        ELSE 'No Change'
+    END AS yoy_trend
+FROM yearly_product_sales;
+
+-- TASK 4: Product Contribution to Total Sales
+
+WITH product_sales AS (
+    SELECT 
+        p.prd_nm,
+        SUM(s.sls_sales) AS total_sales
+    FROM sales_info s
+    LEFT JOIN prdss_info p
+        ON s.sls_prd_key = p.prd_key
+    WHERE p.prd_nm IS NOT NULL
+    GROUP BY p.prd_nm
+)
+
+SELECT 
+    prd_nm,
+    total_sales,
+    SUM(total_sales) OVER () AS overall_sales,
+    CONCAT(
+        ROUND((total_sales / SUM(total_sales) OVER ()) * 100, 2),
+        '%'
+    ) AS percent_contribution
+FROM product_sales
+ORDER BY total_sales DESC;
+
+-- TASK 5: Product Cost Segmentation
+
+WITH product_segment AS (
+    SELECT 
+        prd_id,
+        prd_nm,
+        prd_cost,
+        CASE 
+            WHEN prd_cost < 100 THEN 'Below 100'
+            WHEN prd_cost BETWEEN 100 AND 500 THEN '100-500'
+            WHEN prd_cost BETWEEN 500 AND 1000 THEN '500-1000'
+            ELSE 'Above 1000'
+        END AS cost_range
+    FROM prdss_info
+)
+
+SELECT 
+    cost_range,
+    COUNT(prd_nm) AS total_products
+FROM product_segment
+GROUP BY cost_range
+ORDER BY total_products DESC;
+
+-- TASK 6: Customer Segmentation Based on Spending Behaviour
+
+WITH customer_spending AS (
+    SELECT 
+        s.sls_cust_id,
+        SUM(s.sls_sales) AS total_spending,
+        MIN(s.sls_order_dt) AS first_order,
+        MAX(s.sls_order_dt) AS last_order,
+        TIMESTAMPDIFF(
+            MONTH,
+            MIN(s.sls_order_dt),
+            MAX(s.sls_order_dt)
+        ) AS lifespan
+    FROM sales_info s
+    GROUP BY s.sls_cust_id
+)
+
+SELECT 
+    customer_segment,
+    COUNT(sls_cust_id) AS total_customers
+FROM (
+    SELECT 
+        sls_cust_id,
+        CASE 
+            WHEN lifespan > 12 AND total_spending > 5000 THEN 'VIP'
+            WHEN lifespan > 12 AND total_spending <= 5000 THEN 'Regular'
+            ELSE 'New'
+        END AS customer_segment
+    FROM customer_spending
+) t
+GROUP BY customer_segment
+ORDER BY total_customers DESC;
+
+============================================================================================================================
+customer report
+============================================================================================================================
+Purpose
+       - This report consolidate key customer metrics and behaviours
+
+CREATE VIEW customer_report AS
+
+WITH base_query AS (
+    SELECT 
+        s.sls_ord_num,
+        s.sls_prd_key,
+        s.sls_order_dt,
+        s.sls_sales,
+        s.sls_quantity,
+        c.cst_key,
+        c.cst_id,
+        CONCAT(c.cst_firstname, ' ', c.cst_lastname) AS full_name,
+        c.cst_birthdate,
+        TIMESTAMPDIFF(YEAR, c.cst_birthdate, CURDATE()) AS age
+    FROM sales_info s
+    LEFT JOIN cust_infoo c
+        ON s.sls_cust_id = c.cst_id
+),
+
+customer_aggregation AS (
+    SELECT 
+        cst_key,
+        cst_id,
+        full_name,
+        age,
+        COUNT(DISTINCT sls_ord_num) AS total_orders,
+        SUM(sls_quantity) AS total_quantity,
+        SUM(sls_sales) AS total_sales,
+        COUNT(sls_prd_key) AS total_products,
+        MAX(sls_order_dt) AS last_order,
+        TIMESTAMPDIFF(
+            MONTH,
+            MIN(sls_order_dt),
+            MAX(sls_order_dt)
+        ) AS lifespan
+    FROM base_query
+    GROUP BY 
+        cst_key,
+        cst_id,
+        full_name,
+        age
+)
+
+SELECT 
+    cst_key,
+    cst_id,
+    full_name,
+    age,
+
+    CASE 
+        WHEN age < 20 THEN 'Under 20'
+        WHEN age BETWEEN 20 AND 40 THEN '20-40'
+        WHEN age BETWEEN 40 AND 60 THEN '40-60'
+        ELSE 'Above 60'
+    END AS age_group,
+
+    last_order,
+    TIMESTAMPDIFF(MONTH, last_order, CURDATE()) AS recency,
+
+    CASE 
+        WHEN lifespan > 12 AND total_sales > 5000 THEN 'VIP'
+        WHEN lifespan > 12 AND total_sales <= 5000 THEN 'Regular'
+        ELSE 'New'
+    END AS customer_segment,
+
+    total_orders,
+    total_quantity,
+    total_sales,
+    total_products,
+    lifespan,
+
+    CASE 
+        WHEN total_orders = 0 THEN 0
+        ELSE ROUND(total_sales / total_orders, 2)
+    END AS avg_order_value,
+
+    CASE 
+        WHEN lifespan = 0 THEN total_sales
+        ELSE ROUND(total_sales / lifespan, 2)
+    END AS avg_monthly_spend
+FROM customer_aggregation;
